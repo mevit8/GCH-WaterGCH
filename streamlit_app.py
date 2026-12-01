@@ -31,6 +31,7 @@ pages = [
     st.Page("app_pages/global_view.py",  title="Global model",      icon=":material/public:"),
     st.Page("app_pages/country_view.py", title="Country deep-dive", icon=":material/travel_explore:"),
     st.Page("app_pages/land_water.py",   title="Land & water",      icon=":material/forest:"),
+    st.Page("app_pages/economy_water.py", title="Economy & Water",  icon=":material/factory:"),
 ]
 
 page = st.navigation(pages, position="top")

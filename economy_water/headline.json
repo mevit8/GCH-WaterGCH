@@ -1,0 +1,18 @@
+{
+  "scenario": "exp50_tau1_calibrated",
+  "D_BAU_km3": 5729.955,
+  "D_NC_km3": 5483.368,
+  "D_comp_km3": 5586.705,
+  "total_change_pct": -4.3035,
+  "composition_change_pct": -2.5,
+  "composition_share_pct": 58.1,
+  "scale_share_pct": 41.9,
+  "elec_BAU2050_km3": 742.6,
+  "elec_NC2050_km3": 568.8,
+  "elec_share_of_BAU_pct": 12.5,
+  "S1_BAU_stressed": 1681,
+  "S1_new": 7,
+  "S1_relieved": 50,
+  "headline_basins": 7607,
+  "threshold": 0.4
+}
