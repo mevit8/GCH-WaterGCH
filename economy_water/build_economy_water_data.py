@@ -15,6 +15,7 @@ calibrated cooling mix):
   national_water.csv        withdrawal by country × use category: 2017, BAU 2050, NC 2050
   category_totals.csv       global withdrawal by use category (headline basins)
   basin_stress.csv          basin water stress, BAU vs NC (channel S1), with centroids
+  basin_shapes.geojson      simplified outlines of the 7,332 mapped basins (world map)
   headline.json             headline numbers (decomposition + stressed-basin counts)
 """
 import argparse
@@ -116,6 +117,20 @@ bs = pd.DataFrame({
 })
 bs.round(6).to_csv(OUT / "basin_stress.csv", index=False)
 
+# Basin outlines for the world map (paper Fig. 5): only basins that carry a result
+# (Aqueduct headline-clean, BAU 2050 withdrawal >= 1 Mm3/yr). The rest is drawn as
+# grey land. Simplified (0.12°) and rounded (0.01°) to keep the file small.
+import shapely
+mapped = bs[bs.headline_clean & (bs.D_BAU >= 0.001)].PFAF_ID
+geo = shp[shp.PFAF_ID.isin(mapped)].dissolve("PFAF_ID").reset_index()
+geo["geometry"] = shapely.transform(geo.geometry.simplify(0.12), lambda c: np.round(c, 2))
+geo = geo[~geo.geometry.is_empty]
+geo["id"] = geo.PFAF_ID.astype(int).astype(str)
+gj = json.loads(geo[["id", "geometry"]].to_json(drop_id=True))
+for f in gj["features"]:  # feature id at top level (what Plotly matches on), no properties
+    f["id"] = f.pop("properties")["id"]
+(OUT / "basin_shapes.geojson").write_text(json.dumps(gj, separators=(",", ":")))
+
 # ── 4. Headline numbers ───────────────────────────────────────────────────────
 d = pd.read_csv(R / f"{PREFIX}__Decomposition.csv").iloc[0]
 counts = bs.change_class.value_counts().to_dict()
@@ -143,6 +158,6 @@ head = {
 }
 (OUT / "headline.json").write_text(json.dumps(head, indent=2))
 
-for f in sorted(OUT.glob("*.csv")) + [OUT / "headline.json"]:
+for f in sorted(OUT.glob("*.csv")) + [OUT / "headline.json", OUT / "basin_shapes.geojson"]:
     print(f"  {f.name:28s} {f.stat().st_size / 1e3:8.1f} kB")
 print("counts:", counts)

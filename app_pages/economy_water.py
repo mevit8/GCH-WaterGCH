@@ -104,11 +104,6 @@ CATEGORIES = {  # water-use category: (label, colour)
     "domestic": ("Domestic", BLUE),
 }
 
-CLASS_STYLE = {  # change class: (label, colour, marker size, opacity)
-    "stays stressed": ("Stressed in both scenarios", SLATE, 4, 0.35),
-    "relieved": ("Relieved by NC (stress falls below 40%)", GREEN_STATUS, 10, 0.95),
-    "newly stressed": ("Newly stressed under NC (rises to 40% or more)", RED_STATUS, 10, 0.95),
-}
 
 
 # ── Data ──────────────────────────────────────────────────────────────────────
@@ -195,6 +190,76 @@ def _bar_layout(fig, height, xaxis_title):
 
 def _ws_pct(x):
     return "n/a" if pd.isna(x) else f"{100 * x:.0f}%"
+
+
+# ── World basin map (paper Fig. 5) ────────────────────────────────────────────
+WD_CLIP = 10.0                     # colour scale clipped at ±10%
+NO_RESULT_GREY = "#C9CDD2"         # land without a basin result
+WD_SCALE = [[0.0, BLUE], [0.5, "#F7F7F7"], [1.0, ORANGE]]
+CROSS_CLASSES = [  # (class, legend label, colour)
+    ("not stressed", "Below 40% in both", "#F3F1EC"),
+    ("stays stressed", "Stressed in both", "#F0B27A"),
+    ("relieved", "Relieved by NC", GREEN_STATUS),
+    ("newly stressed", "Newly stressed under NC", RED_STATUS),
+]
+
+
+@st.cache_data(show_spinner=False)
+def _basin_geojson():
+    return json.loads((DATA_DIR / "basin_shapes.geojson").read_text())
+
+
+@st.cache_data(show_spinner=False)
+def basin_world_map(view: str):
+    """Choropleth of the 7,332 mapped basins. Returns (figure, standalone HTML bytes)."""
+    geojson = _basin_geojson()
+    ids = {f["id"] for f in geojson["features"]}
+    d = bs[bs.PFAF_ID.astype(str).isin(ids)].copy()
+    d["id"] = d.PFAF_ID.astype(str)
+    d["pct"] = 100 * (d.D_NC / d.D_BAU - 1)
+    bau_stressed = d.change_class.isin(["stays stressed", "relieved"])
+    cls_label = dict((c, l) for c, l, _ in CROSS_CLASSES)
+    d["hover"] = [
+        f"<b>{c}</b> · basin {p}<br>Withdrawal NC vs BAU: {x:+.2f}%<br>"
+        f"Water stress: BAU {_ws_pct(wb)} → NC {_ws_pct(wn)}<br>{cls_label.get(k, '')}"
+        for c, p, x, wb, wn, k in zip(d.country, d.PFAF_ID, d.pct, d.ws_BAU, d.ws_NC, d.change_class)
+    ]
+
+    if view == "withdrawal":
+        z, zmin, zmax, scale = d.pct.clip(-WD_CLIP, WD_CLIP), -WD_CLIP, WD_CLIP, WD_SCALE
+        ticks = np.arange(-WD_CLIP, WD_CLIP + 1, 5)
+        colorbar = dict(title=dict(text="NC vs BAU (%)", side="right"), thickness=12, len=0.7,
+                        tickvals=ticks,
+                        ticktext=[f"≤{t:.0f}" if t == -WD_CLIP else f"≥+{t:.0f}" if t == WD_CLIP
+                                  else f"{t:+.0f}" if t else "0" for t in ticks])
+        line_color = np.where(bau_stressed, "#1A2332", "rgba(255,255,255,0.5)")
+        line_width = np.where(bau_stressed, 0.8, 0.1)
+    else:
+        code = {c: i for i, (c, _, _) in enumerate(CROSS_CLASSES)}
+        z, zmin, zmax = d.change_class.map(code), -0.5, len(CROSS_CLASSES) - 0.5
+        n, scale = len(CROSS_CLASSES), []
+        for i, (_, _, col) in enumerate(CROSS_CLASSES):
+            scale += [[i / n, col], [(i + 1) / n, col]]
+        counts = d.change_class.value_counts()
+        colorbar = dict(thickness=12, len=0.5, tickvals=list(range(n)),
+                        ticktext=[f"{l} ({counts.get(c, 0):,})" for c, l, _ in CROSS_CLASSES])
+        crossing = d.change_class.isin(["relieved", "newly stressed"])
+        line_color = np.where(crossing, "#1A2332", "rgba(255,255,255,0.5)")
+        line_width = np.where(crossing, 1.2, 0.1)
+
+    fig = go.Figure(go.Choropleth(
+        geojson=geojson, locations=d.id, z=z, zmin=zmin, zmax=zmax, colorscale=scale,
+        marker=dict(line=dict(color=line_color, width=line_width)),
+        colorbar=colorbar, hovertext=d.hover, hovertemplate="%{hovertext}<extra></extra>",
+    ))
+    fig.update_geos(projection_type="robinson", showframe=False, showcoastlines=False,
+                    showcountries=True, countrycolor="white", countrywidth=0.3,
+                    showland=True, landcolor=NO_RESULT_GREY, showocean=False,
+                    bgcolor="white", lataxis_range=[-57, 84])
+    fig.update_layout(height=520, margin=dict(t=10, b=10, l=0, r=0), paper_bgcolor="white")
+    buf = io.StringIO()
+    fig.write_html(buf, full_html=True, include_plotlyjs="cdn")
+    return fig, buf.getvalue().encode()
 
 
 # ── Load ──────────────────────────────────────────────────────────────────────
@@ -425,31 +490,34 @@ Climate commitments help at the margin, where cooling water for fossil power is 
 large part of a basin's demand, but they are not a water-scarcity policy.
 """)
 
-st.subheader("Highly stressed basins, 2050: what NC changes")
-pts = bs[bs.change_class.isin(CLASS_STYLE)].copy()
-pts["ws_BAU_txt"] = pts.ws_BAU.map(_ws_pct)
-pts["ws_NC_txt"] = pts.ws_NC.map(_ws_pct)
-fig = go.Figure()
-for cls, (label, color, size, alpha) in CLASS_STYLE.items():
-    d = pts[pts.change_class == cls]
-    fig.add_trace(go.Scattergeo(
-        lon=d.lon, lat=d.lat, mode="markers", name=f"{label} ({len(d):,})",
-        marker=dict(size=size, color=color, opacity=alpha,
-                    line=dict(color="white", width=1 if size > 5 else 0)),
-        customdata=np.stack([d.country, d.PFAF_ID, d.ws_BAU_txt, d.ws_NC_txt,
-                             100 * (d.D_NC / d.D_BAU - 1)], axis=-1),
-        hovertemplate=("<b>%{customdata[0]}</b> · basin %{customdata[1]}<br>"
-                       "Water stress: BAU %{customdata[2]} → NC %{customdata[3]}<br>"
-                       "Withdrawal NC vs BAU: %{customdata[4]:+.1f}%<extra></extra>"),
-    ))
-fig.update_geos(projection_type="natural earth", showframe=False, showcoastlines=True,
-                coastlinecolor="#C8D6E5", showland=True, landcolor="#F5F5F5",
-                showcountries=True, countrycolor="#DDE3EA", bgcolor="white",
-                lataxis_range=[-58, 85])
-fig.update_layout(height=480, margin=dict(t=10, b=10, l=0, r=0), paper_bgcolor="white",
-                  legend=dict(orientation="h", y=-0.02))
+st.subheader("River basins, 2050: what NC changes")
+view = st.radio(
+    "Colour basins by",
+    options=["withdrawal", "crossing"],
+    format_func=lambda v: {"withdrawal": "Change in withdrawal, NC vs BAU (%)",
+                           "crossing": "Basins crossing the 40% stress line"}[v],
+    horizontal=True, key="ew_basin_view",
+)
+with st.spinner("Drawing 7,332 basins…"):
+    fig, html = basin_world_map(view)
 st.plotly_chart(fig, width="stretch")
-_download_html(fig, "basins_relieved_newly_stressed.html")
+if view == "withdrawal":
+    st.caption(
+        f"Each HydroBASINS level-6 basin is coloured by 100 × (NC ÷ BAU − 1) of its 2050 withdrawal "
+        f"(scale clipped at ±{WD_CLIP:.0f}%; hover for the exact value). Dark outline = highly stressed "
+        "in BAU (stress ≥ 40%). Grey = no result: outside the modelled regions (Russia, Ukraine, "
+        "Australia, New Zealand), flagged arid or low-use by Aqueduct, or BAU withdrawal below 1 Mm³/yr."
+    )
+else:
+    st.caption(
+        "Basins stressed under BAU that fall below 40% under NC are green; basins that rise to 40% or "
+        "more are red. Crossing basins are often small, so zoom in (scroll or pinch) to find them; the "
+        "table below lists every one. Grey = no result (as in the other view)."
+    )
+st.download_button(
+    ":material/download: Download interactive map", html,
+    file_name=f"basins_{view}_nc_vs_bau.html", mime="text/html", key=f"dl_basins_{view}",
+)
 
 st.subheader("Basins that cross the 40% line")
 cross = bs[bs.change_class.isin(["relieved", "newly stressed"])].copy()
@@ -530,6 +598,11 @@ else:
 
 # ── Methodology ───────────────────────────────────────────────────────────────
 with st.expander(":material/info: How these results were produced", expanded=False):
+    _, img_col, _ = st.columns([1, 6, 1])
+    with img_col:
+        st.image("assets/economy_water_framework.jpg", width="stretch",
+                 caption="Modelling framework: from the BAU and NC scenarios through GTAP-E and the "
+                         "national water account to basin water stress (Alamanos et al. 2026, Fig. 1).")
     st.markdown(f"""
 **Soft link, one way.** GTAP-E (GTAP Data Base v11, benchmark 2017; solved in GEMPACK with
 Gragg's method and Richardson extrapolation) gives each region's output by sector in 2050
